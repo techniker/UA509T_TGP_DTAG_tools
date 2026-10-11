@@ -16,6 +16,7 @@ from .protocol import CHECKSUM_ALGOS, SERIAL_SETTINGS, Mode, render_bytes
 
 
 def cmd_monitor(args) -> int:
+    """Start the TUI monitor on a serial port or the built-in simulator."""
     from .tui import UA509TApp
     if not args.port and not args.simulate:
         print("Bitte --port angeben oder --simulate verwenden.", file=sys.stderr)
@@ -55,6 +56,7 @@ def cmd_emulate(args) -> int:
 
 
 def cmd_ports(_args) -> int:
+    """Print the serial ports known to the operating system."""
     from serial.tools import list_ports
     for p in list_ports.comports():
         print(f"{p.device:30s} {p.description}")
@@ -62,6 +64,10 @@ def cmd_ports(_args) -> int:
 
 
 def main(argv=None) -> int:
+    """Parse the command line and run the selected sub-command.
+
+    Returns the process exit code.
+    """
     ap = argparse.ArgumentParser(prog="ua509t", description="UA509T TGP EWSD/S12 Werkzeug")
     sub = ap.add_subparsers(dest="cmd", required=True)
     cs_choices = ["auto", "none", *CHECKSUM_ALGOS]

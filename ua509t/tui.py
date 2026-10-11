@@ -34,6 +34,7 @@ STALE_LOST = 10.0
 
 @dataclass
 class Stats:
+    """Counters and rolling measurements shown in the statistics panel."""
     started: float = field(default_factory=time.time)
     rx_bytes: int = 0
     tx_bytes: int = 0
@@ -58,6 +59,7 @@ class Led(Static):
     """A front-panel style LED: off, on or blinking."""
 
     def __init__(self, label: str, color: str = "green", **kw):
+        """Create an LED with a `label` and the `color` used when lit."""
         super().__init__(**kw)
         self.label = label
         self.color = color
@@ -65,11 +67,13 @@ class Led(Static):
         self.note = ""
 
     def set(self, state: str, note: str = "") -> None:
+        """Change state ('off', 'on', 'blink' or 'na') and the grey side note."""
         if (state, note) != (self.state, self.note):
             self.state, self.note = state, note
             self.refresh()
 
     def render(self) -> Text:
+        """Draw the LED dot, label and note; blinking toggles every 0.5 s."""
         lit = self.state == "on" or (self.state == "blink" and int(time.monotonic() * 2) % 2 == 0)
         if self.state == "na":
             dot = Text("○ ", style="grey37")
@@ -80,6 +84,13 @@ class Led(Static):
 
 
 class UA509TApp(App):
+    """Full-screen monitor for the UA509T TGP.
+
+    Layout: clock and front LEDs at the top, status / telegram / statistics
+    panels in the middle, communication log at the bottom.  Received data is
+    processed in `pump` (every 20 ms), the clock and LEDs are redrawn in
+    `tick` (every 100 ms).
+    """
     TITLE = "UA509T TGP"
     CSS = """
     Screen { layout: vertical; }
@@ -117,6 +128,12 @@ class UA509TApp(App):
 
     def __init__(self, port: str | None, mode: Mode, checksum: str = "auto",
                  rtscts: bool = False, poll_interval: float = 5.0):
+        """Create the app.
+
+        `port=None` selects the built-in simulator.  `checksum` is the EWSD
+        checksum mode, `rtscts` enables hardware flow control and
+        `poll_interval` is the period of the automatic SIE:D? query.
+        """
         super().__init__()
         self.port = port
         self.mode = mode
@@ -138,6 +155,7 @@ class UA509TApp(App):
 
     # ------------------------------------------------------------------
     def compose(self) -> ComposeResult:
+        """Build the widget tree."""
         yield Header(show_clock=True)
         with Horizontal(id="top"):
             with Vertical(id="clockbox"):
@@ -165,6 +183,7 @@ class UA509TApp(App):
         yield Footer()
 
     def on_mount(self) -> None:
+        """Set panel titles, open the connection and start the timers."""
         self.query_one("#status").border_title = "Status"
         self.query_one("#fields").border_title = "Telegramm"
         self.query_one("#stats").border_title = "Statistik"
@@ -179,9 +198,11 @@ class UA509TApp(App):
     # ------------------------------------------------------------------
     @property
     def simulated(self) -> bool:
+        """True when running against the built-in simulator."""
         return self.port is None
 
     def connect(self) -> None:
+        """(Re)open the transport for the current mode and port."""
         if self.link:
             self.link.stop()
         if self.simulated:
@@ -197,11 +218,13 @@ class UA509TApp(App):
                                        "l=Schaltsekunde  x=fehlerhaftes Telegramm"), "cyan")
 
     def on_unmount(self) -> None:
+        """Close the connection when the app exits."""
         if self.link:
             self.link.stop()
 
     # ------------------------------------------------------------------
     def pump(self) -> None:
+        """Drain the link's event queue and update counters, log and panels."""
         if not self.link:
             return
         changed = False
@@ -226,6 +249,11 @@ class UA509TApp(App):
             self.refresh_panels()
 
     def handle_rx(self, item: Telegram | Junk) -> None:
+        """Account for one decoded telegram or junk run.
+
+        Only fully valid time telegrams update the displayed clock; periodic
+        telegrams additionally feed the interval and offset statistics.
+        """
         s = self.stats
         if isinstance(item, Junk):
             s.junk_bytes += len(item.raw)
@@ -283,12 +311,14 @@ class UA509TApp(App):
 
     # ------------------------------------------------------------------
     def fmt_bytes(self, data: bytes) -> Text:
+        """Readable form of `data`, optionally followed by a hex dump."""
         txt = Text(render_bytes(data))
         if self.show_hex:
             txt += Text(f"   [{hex_bytes(data)}]", "grey50")
         return txt
 
     def log_line(self, tag: str, body: Text, color: str, ts: float | None = None) -> None:
+        """Append a time-stamped, colour-tagged line to the log."""
         ts = time.time() if ts is None else ts
         stamp = _dt.datetime.fromtimestamp(ts).strftime("%H:%M:%S.%f")[:-3]
         line = Text.assemble((f"{stamp} ", "grey50"), (f"{tag:<5}", f"bold {color}"), body)
@@ -299,12 +329,17 @@ class UA509TApp(App):
 
     # ------------------------------------------------------------------
     def current_clock(self) -> tuple[_dt.datetime | None, float]:
+        """Extrapolated clock time and the age of the last valid telegram.
+
+        Returns ``(None, inf)`` before the first valid telegram.
+        """
         if not self.last_time or not self.last_time.clock_time:
             return None, float("inf")
         age = time.monotonic() - self.last_time_mono
         return self.last_time.clock_time + _dt.timedelta(seconds=age), age
 
     def tick(self) -> None:
+        """Redraw clock, date and LEDs; trigger the automatic query when due."""
         now, age = self.current_clock()
         time_w = self.query_one("#time", Digits)
         time_w.set_class(STALE_WARN < age <= STALE_LOST, "stale")
@@ -357,11 +392,13 @@ class UA509TApp(App):
 
     # ------------------------------------------------------------------
     def refresh_panels(self) -> None:
+        """Redraw the status, telegram and statistics panels."""
         self.query_one("#status", Static).update(self.render_status())
         self.query_one("#fields", Static).update(self.render_fields())
         self.query_one("#stats", Static).update(self.render_stats())
 
     def render_status(self):
+        """Rich renderable for the status panel."""
         t = self.last_any if self.last_any and self.last_any.kind is Kind.TIME else self.last_time
         if not t or not t.status:
             return Text("noch kein Status empfangen", "grey50")
@@ -401,6 +438,7 @@ class UA509TApp(App):
         return out
 
     def render_fields(self):
+        """Rich renderable for the telegram panel."""
         t = self.last_any
         if not t:
             return Text("noch kein Telegramm empfangen", "grey50")
@@ -428,6 +466,7 @@ class UA509TApp(App):
         return out
 
     def render_stats(self):
+        """Rich renderable for the statistics panel."""
         s = self.stats
         g = Table.grid(padding=(0, 1), expand=True)
         g.add_column(style="grey62", no_wrap=True)
@@ -476,6 +515,7 @@ class UA509TApp(App):
 
     # ------------------------------------------------------------------
     def action_query_data(self) -> None:
+        """Key d: send the EWSD data query SIE:D?."""
         if self.mode is not Mode.EWSD:
             self.notify("Abfragen gibt es nur im EWSD-Modus", severity="warning")
             return
@@ -483,6 +523,7 @@ class UA509TApp(App):
         self.link.send(QUERY_DATA)
 
     def action_query_test(self) -> None:
+        """Key t: send the EWSD test query SIE:T?."""
         if self.mode is not Mode.EWSD:
             self.notify("Abfragen gibt es nur im EWSD-Modus", severity="warning")
             return
@@ -490,54 +531,65 @@ class UA509TApp(App):
         self.link.send(QUERY_TEST)
 
     def action_toggle_poll(self) -> None:
+        """Key p: switch the periodic SIE:D? query on or off."""
         self.auto_poll = not self.auto_poll
         self.last_poll = 0.0
         self.notify(f"Auto-Abfrage {'ein' if self.auto_poll else 'aus'}")
         self.refresh_panels()
 
     def action_switch_mode(self) -> None:
+        """Key m: toggle EWSD/S12, reset all state and reconnect."""
         self.mode = Mode.S12 if self.mode is Mode.EWSD else Mode.EWSD
         self.reset_state()
         self.connect()
         self.refresh_panels()
 
     def action_reconnect(self) -> None:
+        """Key r: close and reopen the transport."""
         self.connect()
 
     def reset_state(self) -> None:
+        """Forget all received telegrams and counters."""
         self.stats = Stats()
         self.last_time = self.last_any = self.last_test = None
         self.last_error = ""
 
     def action_clear(self) -> None:
+        """Key c: reset state and clear the log."""
         self.reset_state()
         self.query_one("#log", RichLog).clear()
         self.refresh_panels()
 
     def action_toggle_hex(self) -> None:
+        """Key h: show or hide hex dumps in the log."""
         self.show_hex = not self.show_hex
 
     def _emulator(self):
+        """The simulator's emulator, or None (with a notice) on a real port."""
         if self.simulated and self.link and isinstance(self.link.transport, SimTransport):
             return self.link.transport.emulator
         self.notify("nur im Simulator verfügbar", severity="warning")
         return None
 
     def action_sim_sync(self) -> None:
+        """Key s (simulator): cycle the synchronisation state."""
         if em := self._emulator():
             self.notify(f"Simulator: {em.cycle_sync().value}")
             self.refresh_panels()
 
     def action_sim_dst(self) -> None:
+        """Key a (simulator): toggle the DST change announcement."""
         if em := self._emulator():
             em.dst_announcement = not em.dst_announcement
             self.refresh_panels()
 
     def action_sim_leap(self) -> None:
+        """Key l (simulator): toggle the leap second announcement."""
         if em := self._emulator():
             em.leap_announcement = not em.leap_announcement
             self.refresh_panels()
 
     def action_sim_corrupt(self) -> None:
+        """Key x (simulator): corrupt the next telegram."""
         if em := self._emulator():
             em.corrupt_next = True

@@ -116,6 +116,16 @@ def test_emulator_answers_queries():
     assert out[1].kind is Kind.TEST
 
 
+@pytest.mark.parametrize("mode", list(Mode))
+def test_emulator_corruption_is_detected(mode):
+    em = ClockEmulator(mode, checksum="xor")
+    em.corrupt_next = True
+    t = em.telegram(dt.datetime(2026, 10, 12, 14, 30, 5))
+    dec = StreamDecoder(mode, checksum="xor")
+    (out,) = dec.feed(t, 0.0)
+    assert not out.ok
+
+
 def test_emulator_periodic_s12():
     em = ClockEmulator(Mode.S12)
     assert em.poll(1_000_000_000.2) == b""          # waits for the next second mark

@@ -18,6 +18,10 @@ except Exception:  # pragma: no cover - missing tzdata
 
 
 def berlin_now(ts: float | None = None) -> _dt.datetime:
+    """Return the given UNIX time (default: now) as aware Europe/Berlin time.
+
+    Falls back to the host's local time zone when no tz database is available.
+    """
     ts = time.time() if ts is None else ts
     if BERLIN is None:
         return _dt.datetime.fromtimestamp(ts).astimezone()
@@ -36,6 +40,13 @@ class ClockEmulator:
 
     def __init__(self, mode: Mode, checksum: str = DEFAULT_CHECKSUM,
                  test_data: bytes = b"000000", periodic: bool = True):
+        """Create an emulator.
+
+        `checksum` names the EWSD checksum algorithm used for generated
+        telegrams ('auto'/'none' fall back to the default).  `test_data` is the
+        six-byte payload of the SIE:T? answer.  With `periodic=False` the
+        emulator only answers queries and sends no per-second telegrams.
+        """
         self.mode = mode
         self.checksum = checksum if checksum not in ("auto", "none") else DEFAULT_CHECKSUM
         self.test_data = test_data
@@ -51,16 +62,24 @@ class ClockEmulator:
 
     # -- state ---------------------------------------------------------
     def cycle_sync(self) -> SyncState:
+        """Advance to the next simulated synchronisation state and return it."""
         self.sync = SIM_STATES[(SIM_STATES.index(self.sync) + 1) % len(SIM_STATES)]
         return self.sync
 
     def status_byte(self, now: _dt.datetime) -> int:
+        """Status byte for the current simulated state at local time `now`."""
         summer = bool(now.dst())
         if self.mode is Mode.S12:
             return build_s12_status(summer, self.dst_announcement, self.sync)
         return build_ewsd_status(self.sync, summer, self.leap_announcement, self.dst_announcement)
 
     def telegram(self, now: _dt.datetime, answer: bool = False) -> bytes:
+        """Build the time telegram for `now` (sub-seconds are dropped).
+
+        `answer=True` produces an EWSD reply (start character ACK instead of
+        SYN).  If `corrupt_next` is set, one bit is flipped once (EWSD: a
+        minute digit, S12: the weekday) so the receiver reports an error.
+        """
         now = now.replace(microsecond=0)
         st = self.status_byte(now)
         if self.mode is Mode.S12:
@@ -70,12 +89,19 @@ class ClockEmulator:
         if self.corrupt_next:
             self.corrupt_next = False
             b = bytearray(frame)
-            b[7] ^= 0x01            # flip a bit inside the time digits
+            # EWSD: minute digit, caught by the checksum.  S12 has no
+            # checksum, so flip the weekday, caught by the weekday check.
+            b[7 if self.mode is Mode.EWSD else 2] ^= 0x01
             frame = bytes(b)
         return frame
 
     # -- I/O -----------------------------------------------------------
     def poll(self, ts: float | None = None) -> bytes:
+        """Return the bytes the clock has sent since the previous call.
+
+        A periodic telegram is emitted whenever a new second has started at
+        UNIX time `ts`; queued query answers are appended.
+        """
         ts = time.time() if ts is None else ts
         sec = int(ts)
         if self._last_second is None:
@@ -89,6 +115,7 @@ class ClockEmulator:
         return out
 
     def receive(self, data: bytes, ts: float | None = None) -> None:
+        """Process bytes sent to the clock and queue answers to valid queries."""
         ts = time.time() if ts is None else ts
         for ev in self._rx.feed(data, ts):
             if getattr(ev, "kind", None) is not Kind.QUERY or ev.errors:

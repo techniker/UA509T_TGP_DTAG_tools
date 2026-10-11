@@ -60,20 +60,24 @@ def render_bytes(data: bytes) -> str:
 
 
 def hex_bytes(data: bytes) -> str:
+    """Space separated hexadecimal dump of `data`, e.g. ``02 31 0A``."""
     return " ".join(f"{b:02X}" for b in data)
 
 
 class Mode(str, Enum):
+    """Serial output mode of the clock (selected by the MODE pin of the board)."""
     EWSD = "ewsd"
     S12 = "s12"
 
     @property
     def label(self) -> str:
+        """Human readable name of the mode."""
         return "EWSD" if self is Mode.EWSD else "Alcatel 1000 S12"
 
 
 @dataclass(frozen=True)
 class SerialSettings:
+    """Fixed serial line parameters of one mode."""
     baudrate: int
     bytesize: int
     parity: str          # pyserial parity constant: "N", "O", "E"
@@ -81,9 +85,11 @@ class SerialSettings:
 
     @property
     def bits_per_char(self) -> int:
+        """Bits on the wire per character: start + data + parity + stop."""
         return 1 + self.bytesize + (0 if self.parity == "N" else 1) + int(self.stopbits)
 
     def describe(self) -> str:
+        """Short notation such as ``2400 8N2``."""
         return f"{self.baudrate} {self.bytesize}{self.parity}{self.stopbits:g}"
 
 
@@ -111,6 +117,7 @@ def frame_duration(mode: Mode, length: int) -> float:
 # Status bytes
 # --------------------------------------------------------------------------
 class SyncState(str, Enum):
+    """Synchronisation state reported in the status byte."""
     RADIO_HIGH = "Funkbetrieb, hochgenau"
     RADIO_NORMAL = "Funkbetrieb, normal"
     QUARTZ = "Quarzbetrieb (Freilauf)"
@@ -129,6 +136,11 @@ class StatusBit:
 
 @dataclass
 class StatusInfo:
+    """Decoded status byte.
+
+    `rows` holds the bit-by-bit interpretation in the order of the manual's
+    table; the remaining attributes are the derived summary.
+    """
     raw: int | None
     rows: list[StatusBit] = field(default_factory=list)
     sync: SyncState = SyncState.UNKNOWN
@@ -141,16 +153,25 @@ class StatusInfo:
 
     @property
     def zone(self) -> str:
+        """``MESZ``, ``MEZ`` or ``?`` if the status does not tell."""
         if self.summer is None:
             return "?"
         return "MESZ" if self.summer else "MEZ"
 
 
 def _bit(v: int, n: int) -> int:
+    """Value (0/1) of bit `n` of `v`."""
     return (v >> n) & 1
 
 
 def decode_ewsd_status(v: int) -> StatusInfo:
+    """Decode the EWSD status byte (transmitted as two hex digits `xx`).
+
+    Bits 7-6: 11 radio/high accuracy, 10 radio/normal accuracy, 01 quartz,
+    00 invalid.  Bit 5: summer time.  Bit 4: leap second announced.
+    Bit 3: DST change announced.  Bit 2: reserve.  Bit 1: undefined.
+    Bit 0: DST change performed (by DCF77).
+    """
     info = StatusInfo(raw=v)
     b76 = (v >> 6) & 3
     info.sync = {3: SyncState.RADIO_HIGH, 2: SyncState.RADIO_NORMAL,
@@ -217,19 +238,28 @@ def decode_s12_status(v: int) -> StatusInfo:
 # The manual only says "yy Prüfsumme" without defining the algorithm.  We
 # therefore check a set of common variants and report which one matched.
 def _xor(d: bytes) -> int:
+    """XOR of all bytes."""
     return reduce(lambda a, b: a ^ b, d, 0)
 
 
 def _sum(d: bytes) -> int:
+    """Sum of all bytes modulo 256."""
     return sum(d) & 0xFF
 
 
 def _neg(d: bytes) -> int:
+    """Two's complement of the byte sum, modulo 256."""
     return (-sum(d)) & 0xFF
 
 
 @dataclass(frozen=True)
 class ChecksumAlgo:
+    """One candidate EWSD checksum algorithm.
+
+    The checksum covers the bytes from 'D' up to and including the fixed '0'
+    (frame[1:19]); variants with `include_start` also cover the start
+    character (frame[0:19]).
+    """
     name: str
     description: str
     func: Callable[[bytes], int]
@@ -253,6 +283,7 @@ DEFAULT_CHECKSUM = "xor"
 
 
 def parse_hex2(raw: bytes) -> int | None:
+    """Parse two ASCII hex digits; return None if they are not valid hex."""
     try:
         return int(raw.decode("ascii"), 16)
     except (UnicodeDecodeError, ValueError):
@@ -267,12 +298,19 @@ class ChecksumChecker:
     """
 
     def __init__(self, mode: str = "auto"):
+        """Create a checker; see the class docstring for `mode`."""
         if mode not in ("auto", "none") and mode not in CHECKSUM_ALGOS:
             raise ValueError(f"unknown checksum mode {mode!r}")
         self.mode = mode
         self.locked: ChecksumAlgo | None = CHECKSUM_ALGOS.get(mode)
 
     def check(self, frame: bytes) -> tuple[bool | None, str]:
+        """Check the checksum of a complete 22-byte EWSD frame.
+
+        Returns ``(result, algorithm)`` where result is True (match), False
+        (mismatch with a known algorithm) or None (not checked / no algorithm
+        identified yet).
+        """
         if self.mode == "none":
             return None, "deaktiviert"
         received = parse_hex2(frame[19:21])
@@ -292,6 +330,7 @@ class ChecksumChecker:
 # Decoded telegrams
 # --------------------------------------------------------------------------
 class Kind(str, Enum):
+    """What a decoded frame is."""
     TIME = "time"          # periodic or answer time telegram
     TEST = "test"          # EWSD test answer
     QUERY = "query"        # EWSD ENQ query (seen when emulating the clock)
@@ -299,6 +338,12 @@ class Kind(str, Enum):
 
 @dataclass
 class Telegram:
+    """A decoded frame with all fields, derived values and detected errors.
+
+    Numeric fields are None when the corresponding characters are not
+    digits.  `clock_time` is the naive local (MEZ/MESZ) time of the clock
+    and is only set when the telegram passed all plausibility checks.
+    """
     mode: Mode
     kind: Kind
     raw: bytes
@@ -326,15 +371,18 @@ class Telegram:
 
     @property
     def is_answer(self) -> bool:
+        """True for an EWSD telegram sent in reply to a query (start ACK)."""
         return self.start == "ACK"
 
     @property
     def ok(self) -> bool:
+        """True if no errors were found (an unchecked checksum counts as ok)."""
         return not self.errors and self.checksum_ok is not False
 
     def fields(self) -> list[tuple[str, str, str]]:
         """(name, raw text, interpretation) rows for display."""
         def num(v, w=2):
+            """Zero padded number, or dashes if the value is missing."""
             return "--" if v is None else f"{v:0{w}d}"
 
         rows: list[tuple[str, str, str]] = [("Start", f"<{self.start}>", {
@@ -369,6 +417,7 @@ class Telegram:
 
 
 def _digits(raw: bytes) -> int | None:
+    """Integer value of an all-digit ASCII field, otherwise None."""
     if len(raw) and all(0x30 <= b <= 0x39 for b in raw):
         return int(raw)
     return None
@@ -376,6 +425,11 @@ def _digits(raw: bytes) -> int | None:
 
 def _fill_time(t: Telegram, hh: bytes, mi: bytes, ss: bytes,
                dd: bytes, mo: bytes, yy: bytes, wd: bytes) -> None:
+    """Decode the time/date fields into `t` and run the plausibility checks.
+
+    Checks: digits only, value ranges, existing calendar date, weekday
+    matching the date.  A second value of 60 is accepted as leap second.
+    """
     t.hour, t.minute, t.second = _digits(hh), _digits(mi), _digits(ss)
     t.day, t.month = _digits(dd), _digits(mo)
     jj = _digits(yy)
@@ -412,6 +466,7 @@ def _fill_time(t: Telegram, hh: bytes, mi: bytes, ss: bytes,
 
 
 def parse_s12(frame: bytes, rx_time: float | None = None) -> Telegram:
+    """Decode an 18-byte Alcatel 1000 S12 telegram."""
     t = Telegram(Mode.S12, Kind.TIME, frame, start="STX")
     if rx_time is not None:
         t.rx_time = rx_time
@@ -427,6 +482,11 @@ def parse_s12(frame: bytes, rx_time: float | None = None) -> Telegram:
 
 def parse_ewsd(frame: bytes, checker: ChecksumChecker | None = None,
                rx_time: float | None = None) -> Telegram:
+    """Decode a 22-byte EWSD time telegram (periodic SYN or answer ACK).
+
+    `checker` keeps the state of the checksum algorithm detection; pass the
+    same instance for every telegram of one stream.
+    """
     start = {SYN: "SYN", ACK: "ACK"}.get(frame[0] if frame else -1, "?")
     t = Telegram(Mode.EWSD, Kind.TIME, frame, start=start)
     if rx_time is not None:
@@ -456,6 +516,7 @@ def parse_ewsd(frame: bytes, checker: ChecksumChecker | None = None,
 
 
 def parse_ewsd_test(frame: bytes, rx_time: float | None = None) -> Telegram:
+    """Decode the 10-byte EWSD test answer ``<ACK>DCxxxxxx<EOT>``."""
     t = Telegram(Mode.EWSD, Kind.TEST, frame, start="ACK")
     if rx_time is not None:
         t.rx_time = rx_time
@@ -466,6 +527,7 @@ def parse_ewsd_test(frame: bytes, rx_time: float | None = None) -> Telegram:
 
 
 def parse_ewsd_query(frame: bytes, rx_time: float | None = None) -> Telegram:
+    """Decode an 8-byte EWSD query (``SIE:D?`` or ``SIE:T?``)."""
     t = Telegram(Mode.EWSD, Kind.QUERY, frame, start="ENQ")
     if rx_time is not None:
         t.rx_time = rx_time
@@ -480,6 +542,7 @@ def parse_ewsd_query(frame: bytes, rx_time: float | None = None) -> Telegram:
 # Telegram builders (used by the emulator and the tests)
 # --------------------------------------------------------------------------
 def build_s12(t: _dt.datetime, status: int, leap_second: bool = False) -> bytes:
+    """Build an S12 telegram for local time `t` with the given status byte."""
     sec = 60 if leap_second else t.second
     body = (bytes([status & 0xFF]) + f"{t.isoweekday()}{t.hour:02d}{t.minute:02d}{sec:02d}"
             f"{t.day:02d}{t.month:02d}{t.year % 100:02d}".encode("ascii"))
@@ -488,6 +551,11 @@ def build_s12(t: _dt.datetime, status: int, leap_second: bool = False) -> bytes:
 
 def build_ewsd(t: _dt.datetime, status: int, answer: bool = False,
                checksum: str = DEFAULT_CHECKSUM, leap_second: bool = False) -> bytes:
+    """Build an EWSD time telegram for local time `t`.
+
+    `answer=True` uses ACK as start character (reply to SIE:D?), otherwise
+    SYN (periodic).  `checksum` selects the algorithm from CHECKSUM_ALGOS.
+    """
     sec = 60 if leap_second else t.second
     start = ACK if answer else SYN
     body = (f"DC{status & 0xFF:02X}{sec:02d}{t.minute:02d}{t.hour:02d}"
@@ -498,11 +566,13 @@ def build_ewsd(t: _dt.datetime, status: int, answer: bool = False,
 
 
 def build_ewsd_test(data: bytes = b"000000") -> bytes:
+    """Build the EWSD test answer; `data` is padded/truncated to six bytes."""
     data = (data + b"000000")[:6]
     return bytes([ACK]) + b"DC" + data + bytes([EOT])
 
 
 def build_s12_status(summer: bool, announcement: bool, sync: SyncState) -> int:
+    """Compose an S12 status byte (inverse of `decode_s12_status`)."""
     if announcement:
         b76 = 2
     else:
@@ -517,6 +587,7 @@ def build_s12_status(summer: bool, announcement: bool, sync: SyncState) -> int:
 
 def build_ewsd_status(sync: SyncState, summer: bool, leap_ann: bool = False,
                       dst_ann: bool = False, dst_switch: bool = False) -> int:
+    """Compose an EWSD status byte (inverse of `decode_ewsd_status`)."""
     b76 = {SyncState.RADIO_HIGH: 3, SyncState.RADIO_NORMAL: 2,
            SyncState.QUARTZ: 1, SyncState.INVALID: 0}.get(sync, 0)
     return (b76 << 6) | (summer << 5) | (leap_ann << 4) | (dst_ann << 3) | int(dst_switch)
@@ -545,6 +616,11 @@ class StreamDecoder:
 
     def __init__(self, mode: Mode, checksum: str = "auto", clock_side: bool = False,
                  gap_timeout: float = 0.3):
+        """Create a decoder for `mode`.
+
+        `checksum` is passed to `ChecksumChecker`; `gap_timeout` is the silence in
+        seconds after which an incomplete frame is discarded.
+        """
         self.mode = mode
         self.clock_side = clock_side
         self.checker = ChecksumChecker(checksum)
@@ -553,9 +629,15 @@ class StreamDecoder:
         self.last_rx = 0.0
 
     def reset(self) -> None:
+        """Drop any buffered partial frame."""
         self.buf.clear()
 
     def feed(self, data: bytes, now: float | None = None) -> list[Telegram | Junk]:
+        """Append received bytes and return all complete frames and junk runs.
+
+        `now` is the receive time stamp (default: current time); it is stored
+        in each returned item and used for the gap timeout.
+        """
         now = time.time() if now is None else now
         out: list[Telegram | Junk] = []
         if self.buf and now - self.last_rx > self.gap_timeout:
@@ -580,11 +662,17 @@ class StreamDecoder:
         return out
 
     def _take(self, n: int) -> bytes:
+        """Remove and return the first `n` buffered bytes."""
         frame = bytes(self.buf[:n])
         del self.buf[:n]
         return frame
 
     def _try_frame(self, now: float):
+        """Try to decode a frame at the start of the buffer.
+
+        Returns a parsed item, None if more data is needed, or False if the
+        first byte cannot start a valid frame and must be skipped.
+        """
         b = self.buf
         first = b[0]
         if self.clock_side:

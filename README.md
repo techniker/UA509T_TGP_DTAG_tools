@@ -8,6 +8,10 @@ ihren beiden fest parametrierten Schnittstellen-Betriebsarten:
 | Siemens **EWSD** | 2400 Bd, 8N2 | `<SYN/ACK>DCxxssmmhhttmmjjw0yy<EOT>` (22 Byte), Abfragen `<ENQ>SIE:D?<EOT>` / `<ENQ>SIE:T?<EOT>` |
 | Alcatel 1000 **S12** | 600 Bd, 8O1 | `<STX>xwhhmmssttmmjj<LF><CR><ETX>` (18 Byte) |
 
+Ausführliche Dokumentation in [docs/](docs/README.md):
+[Bedienung](docs/bedienung.md) · [Protokollreferenz](docs/protokoll.md) ·
+[Architektur](docs/architektur.md) · [Entwicklung](docs/entwicklung.md)
+
 ## Installation
 
 ```sh

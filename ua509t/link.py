@@ -12,17 +12,35 @@ from .protocol import SERIAL_SETTINGS, Junk, Mode, StreamDecoder, Telegram
 
 
 class Transport:
+    """Byte channel to the clock.
+
+    Subclasses provide `read` and `write`; `open` and `close` are optional.
+    `read` must return within a few tens of milliseconds (possibly with an
+    empty result) so the receive thread can notice a stop request.
+    """
+
     name = "?"
     instant = False          # True when data has no wire delay (simulator)
 
-    def open(self) -> None: ...
-    def close(self) -> None: ...
-    def read(self) -> bytes: raise NotImplementedError
-    def write(self, data: bytes) -> None: raise NotImplementedError
+    def open(self) -> None:
+        """Acquire the underlying resource; raise on failure."""
+
+    def close(self) -> None:
+        """Release the underlying resource; must be safe to call twice."""
+
+    def read(self) -> bytes:
+        """Return the bytes received since the last call (may be empty)."""
+        raise NotImplementedError
+
+    def write(self, data: bytes) -> None:
+        """Send `data` to the clock."""
+        raise NotImplementedError
 
 
 class SerialTransport(Transport):
+    """Real serial port opened with the fixed parameters of the selected mode."""
     def __init__(self, port: str, mode: Mode, rtscts: bool = False):
+        """Prepare (but do not open) `port` for `mode`; `rtscts` enables hardware flow control."""
         self.port = port
         self.mode = mode
         self.rtscts = rtscts
@@ -30,6 +48,7 @@ class SerialTransport(Transport):
         self.name = f"{port} ({SERIAL_SETTINGS[mode].describe()})"
 
     def open(self) -> None:
+        """Open the port.  Without RTS/CTS flow control RTS and DTR are asserted."""
         import serial
         s = SERIAL_SETTINGS[self.mode]
         self.ser = serial.Serial(
@@ -41,19 +60,23 @@ class SerialTransport(Transport):
             self.ser.dtr = True
 
     def close(self) -> None:
+        """Close the port if it is open."""
         if self.ser:
             self.ser.close()
             self.ser = None
 
     def read(self) -> bytes:
+        """Return all waiting bytes, or wait up to the read timeout for one byte."""
         n = self.ser.in_waiting
         return self.ser.read(n or 1)
 
     def write(self, data: bytes) -> None:
+        """Write `data` and wait until it has left the output buffer."""
         self.ser.write(data)
         self.ser.flush()
 
     def modem_lines(self) -> dict[str, bool]:
+        """Current state of the CTS, DSR and RTS lines (empty if unavailable)."""
         if not self.ser:
             return {}
         try:
@@ -63,39 +86,47 @@ class SerialTransport(Transport):
 
 
 class SimTransport(Transport):
+    """In-process transport backed by a `ClockEmulator`; needs no hardware."""
     instant = True
 
     def __init__(self, mode: Mode, checksum: str):
+        """Create a simulated clock for `mode` using the EWSD `checksum` algorithm."""
         self.emulator = ClockEmulator(mode, checksum)
         self.name = f"Simulator ({SERIAL_SETTINGS[mode].describe()})"
 
     def read(self) -> bytes:
+        """Sleep briefly, then return whatever the emulator has produced."""
         time.sleep(0.01)
         return self.emulator.poll()
 
     def write(self, data: bytes) -> None:
+        """Hand `data` to the emulator as if it had arrived on its serial input."""
         self.emulator.receive(data)
 
 
 @dataclass
 class RxEvent:
+    """A decoded telegram or a run of unassignable bytes."""
     item: Telegram | Junk
 
 
 @dataclass
 class TxEvent:
+    """Bytes that were sent to the clock at time `ts`."""
     data: bytes
     ts: float
 
 
 @dataclass
 class ErrorEvent:
+    """An I/O problem (open, read or write failure)."""
     message: str
     ts: float
 
 
 @dataclass
 class RawEvent:
+    """Raw bytes as read from the transport (used for byte counters)."""
     data: bytes
     ts: float
 
@@ -104,6 +135,7 @@ class ClockLink:
     """Runs a transport in a background thread and decodes what it reads."""
 
     def __init__(self, transport: Transport, mode: Mode, checksum: str = "auto"):
+        """Bind `transport` to a stream decoder for `mode`; nothing is opened yet."""
         self.transport = transport
         self.mode = mode
         self.decoder = StreamDecoder(mode, checksum)
@@ -114,6 +146,10 @@ class ClockLink:
         self.connected = False
 
     def start(self) -> None:
+        """Open the transport and start the receive thread.
+
+        On failure an `ErrorEvent` is queued and the link stays disconnected.
+        """
         try:
             self.transport.open()
             self.connected = True
@@ -124,6 +160,7 @@ class ClockLink:
         self._thread.start()
 
     def stop(self) -> None:
+        """Stop the receive thread and close the transport."""
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=1)
@@ -133,6 +170,7 @@ class ClockLink:
             self.connected = False
 
     def send(self, data: bytes) -> None:
+        """Write `data` to the clock and queue a `TxEvent` (or an `ErrorEvent`)."""
         if not self.connected:
             self.events.put(ErrorEvent("nicht verbunden", time.time()))
             return
@@ -144,6 +182,7 @@ class ClockLink:
             self.events.put(ErrorEvent(f"Senden fehlgeschlagen: {exc}", time.time()))
 
     def _run(self) -> None:
+        """Receive loop: read, decode and queue events until stopped or an error occurs."""
         while not self._stop.is_set():
             try:
                 with self._lock:
@@ -160,6 +199,7 @@ class ClockLink:
 
     def _flush(self, now: float):
         # Drop stale partial frames even when no new data arrives.
+        """Discard a stale partial frame when the line has gone quiet."""
         if self.decoder.buf and now - self.decoder.last_rx > self.decoder.gap_timeout:
             return self.decoder.feed(b"", now)
         return []
